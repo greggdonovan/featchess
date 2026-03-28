@@ -1,0 +1,18 @@
+Source: https://github.com/lichess-org/lila/tree/master/public/piece/cburnett
+
+This directory contains the default Lichess cburnett SVG piece set,
+copied from the official lichess-org/lila public asset tree.
+
+Files imported:
+- wK.svg
+- wQ.svg
+- wR.svg
+- wB.svg
+- wN.svg
+- wP.svg
+- bK.svg
+- bQ.svg
+- bR.svg
+- bB.svg
+- bN.svg
+- bP.svg
