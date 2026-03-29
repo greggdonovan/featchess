@@ -19,6 +19,55 @@ async function box(locator: ReturnType<Page["locator"]>) {
   return current;
 }
 
+async function center(locator: ReturnType<Page["locator"]>) {
+  const current = await box(locator);
+  return {
+    x: current.x + current.width / 2,
+    y: current.y + current.height / 2
+  };
+}
+
+async function dragWithMouse(page: Page, from: string, to: string) {
+  const source = await center(squareButton(page, from));
+  const target = await center(squareButton(page, to));
+
+  await page.mouse.move(source.x, source.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await page.mouse.up();
+}
+
+async function dragWithTouch(page: Page, from: string, to: string) {
+  const source = squareButton(page, from);
+  const fromPoint = await center(source);
+  const toPoint = await center(squareButton(page, to));
+
+  await source.dispatchEvent("pointerdown", {
+    pointerId: 7,
+    pointerType: "touch",
+    isPrimary: true,
+    button: 0,
+    clientX: fromPoint.x,
+    clientY: fromPoint.y
+  });
+  await source.dispatchEvent("pointermove", {
+    pointerId: 7,
+    pointerType: "touch",
+    isPrimary: true,
+    button: 0,
+    clientX: toPoint.x,
+    clientY: toPoint.y
+  });
+  await source.dispatchEvent("pointerup", {
+    pointerId: 7,
+    pointerType: "touch",
+    isPrimary: true,
+    button: 0,
+    clientX: toPoint.x,
+    clientY: toPoint.y
+  });
+}
+
 test.describe("Featchess SPA", () => {
   test("uses standard chess board colors and Lichess-like piece scale", async ({
     page
@@ -113,6 +162,16 @@ test.describe("Featchess SPA", () => {
     await expect(page.getByRole("button", { name: "Surrender" })).toBeDisabled();
   });
 
+  test("supports dragging pieces with a mouse", async ({ page }) => {
+    await page.goto("/");
+
+    await dragWithMouse(page, "e2", "e4");
+
+    await expect(page.getByText("Black to move.")).toBeVisible();
+    await expect(page.getByText("White pawn e2 -> e4")).toBeVisible();
+    await expect(page.getByRole("button", { name: /^e4 White pawn$/i })).toBeVisible();
+  });
+
   test("switches into engine mode and receives an automatic reply", async ({ page }) => {
     await page.goto("/");
 
@@ -163,4 +222,5 @@ test.describe("Featchess SPA", () => {
       page.getByRole("heading", { name: "King at e1" })
     ).toBeVisible();
   });
+
 });

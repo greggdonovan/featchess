@@ -4,6 +4,7 @@ type PieceGlyphProps = {
   piece: Piece;
   activeMonarch: boolean;
   primaryTrapped: boolean;
+  dragging?: boolean;
 };
 
 function badgeLabel(kind: PieceKind): string {
@@ -49,14 +50,16 @@ function pieceAsset(piece: Piece): string {
 export function PieceGlyph({
   piece,
   activeMonarch,
-  primaryTrapped
+  primaryTrapped,
+  dragging = false
 }: PieceGlyphProps) {
   const classes = [
     "piece-token",
     piece.side,
     activeMonarch ? "monarch" : "",
     piece.crown === "feat" ? "feat" : "",
-    primaryTrapped ? "trapped" : ""
+    primaryTrapped ? "trapped" : "",
+    dragging ? "dragging-source" : ""
   ]
     .filter(Boolean)
     .join(" ");

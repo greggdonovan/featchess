@@ -1,4 +1,10 @@
-import { startTransition, useEffect, useState } from "react";
+import {
+  startTransition,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent
+} from "react";
 import {
   activeMonarch,
   algebraic,
@@ -114,6 +120,26 @@ function pieceTitle(piece: Piece, isTrappedPrimaryKing: boolean): string {
   return `${sideLabel(piece.side)} ${piece.kind}`;
 }
 
+type DragState = {
+  pieceId: string;
+  pointerId: number;
+  origin: Square;
+  startClientX: number;
+  startClientY: number;
+  clientX: number;
+  clientY: number;
+  boardX: number;
+  boardY: number;
+  active: boolean;
+  hoverSquare: Square | null;
+};
+
+type DragRuntimeState = DragState & {
+  cleanup: () => void;
+};
+
+const DRAG_ACTIVATION_DISTANCE = 6;
+
 export type AppProps = {
   initialGame?: GameState;
   initialFeatKingLimit?: number;
@@ -138,13 +164,20 @@ export function App({
   const [game, setGame] = useState(() => initialGame ?? createInitialGame(startingLimit));
   const [undoStack, setUndoStack] = useState<GameState[]>([]);
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<DragState | null>(null);
   const [flipBoard, setFlipBoard] = useState(
     initialGameMode === "engine" ? boardFlippedForHuman(otherSide(initialEngineSide)) : false
   );
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const dragPointerTargetRef = useRef<HTMLButtonElement | null>(null);
+  const dragRuntimeRef = useRef<DragRuntimeState | null>(null);
+  const suppressClickRef = useRef(false);
   const humanSide = otherSide(engineSide);
   const engineOwnsTurn = gameMode === "engine" && !game.winner && game.turn === engineSide;
   const canHumanSurrender =
     !game.winner && (gameMode === "hotseat" || game.turn === humanSide);
+  const displayedRanks = boardRanks(flipBoard);
+  const displayedFiles = boardFiles(flipBoard);
 
   const selectedMoves = selectedPieceId ? listLegalMoves(game, selectedPieceId) : [];
   const successionOptions = game.pendingSuccession
@@ -155,6 +188,9 @@ export function App({
   useEffect(() => {
     if (game.pendingPromotion || game.pendingSuccession || game.winner) {
       setSelectedPieceId(null);
+      dragRuntimeRef.current?.cleanup();
+      dragRuntimeRef.current = null;
+      setDragState(null);
       return;
     }
     if (selectedPieceId && listLegalMoves(game, selectedPieceId).length === 0) {
@@ -195,6 +231,13 @@ export function App({
 
     return () => window.clearTimeout(timer);
   }, [engineMoveDelayMs, engineOwnsTurn, engineSide, game]);
+
+  useEffect(() => {
+    return () => {
+      dragRuntimeRef.current?.cleanup();
+      dragRuntimeRef.current = null;
+    };
+  }, []);
 
   function resetGame(
     nextLimit = featKingLimit,
@@ -244,6 +287,10 @@ export function App({
   }
 
   function onSquareClick(target: Square) {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     if (game.winner || game.pendingPromotion || game.pendingSuccession || engineOwnsTurn) {
       return;
     }
@@ -262,6 +309,227 @@ export function App({
 
     const moves = listLegalMoves(game, occupant.id);
     setSelectedPieceId(moves.length > 0 ? occupant.id : null);
+  }
+
+  function releaseCapturedPointer(pointerId: number) {
+    const element = dragPointerTargetRef.current;
+    if (
+      element &&
+      typeof element.hasPointerCapture === "function" &&
+      typeof element.releasePointerCapture === "function" &&
+      element.hasPointerCapture(pointerId)
+    ) {
+      element.releasePointerCapture(pointerId);
+    }
+    dragPointerTargetRef.current = null;
+  }
+
+  function squareFromClientPoint(clientX: number, clientY: number): Square | null {
+    const board = boardRef.current;
+    if (!board) {
+      return null;
+    }
+
+    const rect = board.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return null;
+    }
+
+    const fileIndex = Math.min(
+      7,
+      Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * 8))
+    );
+    const rankIndex = Math.min(
+      7,
+      Math.max(0, Math.floor(((clientY - rect.top) / rect.height) * 8))
+    );
+
+    return square(displayedFiles[fileIndex], displayedRanks[rankIndex]);
+  }
+
+  function boardPoint(clientX: number, clientY: number) {
+    const board = boardRef.current;
+    if (!board) {
+      return { boardX: 0, boardY: 0 };
+    }
+    const rect = board.getBoundingClientRect();
+    return {
+      boardX: clientX - rect.left,
+      boardY: clientY - rect.top
+    };
+  }
+
+  function onSquarePointerDown(
+    event: ReactPointerEvent<HTMLButtonElement>,
+    currentSquare: Square,
+    occupant: Piece | null
+  ) {
+    if (event.pointerType === "mouse" && event.button !== 0) {
+      return;
+    }
+    if (game.winner || game.pendingPromotion || game.pendingSuccession || engineOwnsTurn) {
+      return;
+    }
+    if (!occupant || occupant.side !== game.turn) {
+      return;
+    }
+
+    const moves = listLegalMoves(game, occupant.id);
+    if (moves.length === 0) {
+      return;
+    }
+
+    const { boardX, boardY } = boardPoint(event.clientX, event.clientY);
+    dragPointerTargetRef.current = event.currentTarget;
+    if (typeof event.currentTarget.setPointerCapture === "function") {
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic test events do not always register active browser pointers.
+      }
+    }
+    dragRuntimeRef.current?.cleanup();
+
+    const handlePointerMove = (pointerEvent: PointerEvent) => {
+      updateDraggedPointer(pointerEvent.pointerId, pointerEvent.clientX, pointerEvent.clientY);
+    };
+    const handlePointerUp = (pointerEvent: PointerEvent) => {
+      endPointerDrag(pointerEvent.pointerId, false, pointerEvent.clientX, pointerEvent.clientY);
+    };
+    const handlePointerCancel = (pointerEvent: PointerEvent) => {
+      endPointerDrag(pointerEvent.pointerId, true, pointerEvent.clientX, pointerEvent.clientY);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerCancel);
+
+    const nextDragState: DragState = {
+      pieceId: occupant.id,
+      pointerId: event.pointerId,
+      origin: currentSquare,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      boardX,
+      boardY,
+      active: false,
+      hoverSquare: null
+    };
+    dragRuntimeRef.current = {
+      ...nextDragState,
+      cleanup: () => {
+        window.removeEventListener("pointermove", handlePointerMove);
+        window.removeEventListener("pointerup", handlePointerUp);
+        window.removeEventListener("pointercancel", handlePointerCancel);
+      }
+    };
+    setSelectedPieceId(occupant.id);
+    setDragState(nextDragState);
+  }
+
+  function updateDraggedPointer(pointerId: number, clientX: number, clientY: number) {
+    const current = dragRuntimeRef.current;
+    if (!current || current.pointerId !== pointerId) {
+      return;
+    }
+
+    const distance = Math.hypot(
+      clientX - current.startClientX,
+      clientY - current.startClientY
+    );
+    const active = current.active || distance >= DRAG_ACTIVATION_DISTANCE;
+    const { boardX, boardY } = boardPoint(clientX, clientY);
+    const nextState: DragState = {
+      pieceId: current.pieceId,
+      pointerId: current.pointerId,
+      origin: current.origin,
+      startClientX: current.startClientX,
+      startClientY: current.startClientY,
+      clientX,
+      clientY,
+      boardX,
+      boardY,
+      active,
+      hoverSquare: active ? squareFromClientPoint(clientX, clientY) : null
+    };
+
+    dragRuntimeRef.current = {
+      ...nextState,
+      cleanup: current.cleanup
+    };
+    setDragState(nextState);
+  }
+
+  function onSquarePointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
+    updateDraggedPointer(event.pointerId, event.clientX, event.clientY);
+  }
+
+  function endPointerDrag(
+    pointerId: number,
+    cancelled = false,
+    clientX?: number,
+    clientY?: number
+  ) {
+    let nextMove: MoveCandidate | null = null;
+    let draggedPieceId: string | null = null;
+    let shouldSuppressClick = false;
+
+    const current = dragRuntimeRef.current;
+    if (!current || current.pointerId !== pointerId) {
+      return;
+    }
+
+    dragRuntimeRef.current = null;
+    current.cleanup();
+    draggedPieceId = current.pieceId;
+    const finalClientX = clientX ?? current.clientX;
+    const finalClientY = clientY ?? current.clientY;
+    const distance = Math.hypot(
+      finalClientX - current.startClientX,
+      finalClientY - current.startClientY
+    );
+    const active = current.active || distance >= DRAG_ACTIVATION_DISTANCE;
+    const hoverSquare =
+      cancelled || !active
+        ? null
+        : squareFromClientPoint(finalClientX, finalClientY) ?? current.hoverSquare;
+
+    shouldSuppressClick = active;
+    if (hoverSquare) {
+      nextMove = selectedMoveForSquare(listLegalMoves(game, current.pieceId), hoverSquare);
+    }
+
+    setDragState(null);
+
+    releaseCapturedPointer(pointerId);
+
+    if (shouldSuppressClick) {
+      suppressClickRef.current = true;
+    }
+
+    if (nextMove) {
+      commitGame(applyMove(game, nextMove));
+      return;
+    }
+
+    if (draggedPieceId && shouldSuppressClick) {
+      setSelectedPieceId(draggedPieceId);
+    }
+  }
+
+  function onSquarePointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
+    endPointerDrag(event.pointerId, false, event.clientX, event.clientY);
+  }
+
+  function onSquarePointerCancel(event: ReactPointerEvent<HTMLButtonElement>) {
+    endPointerDrag(event.pointerId, true, event.clientX, event.clientY);
   }
 
   function onPromotionChoice(kind: PieceKind) {
@@ -314,6 +582,8 @@ export function App({
     }
     commitGame(surrender(game, game.turn));
   }
+
+  const draggedPiece = dragState ? game.pieces[dragState.pieceId] ?? null : null;
 
   return (
     <main className="app-shell">
@@ -435,13 +705,20 @@ export function App({
             </p>
           </div>
 
-          <div className="board-grid" role="grid" aria-label="Featchess board">
-            {boardRanks(flipBoard).map((rank, displayedRankIndex) =>
-              boardFiles(flipBoard).map((file, displayedFileIndex) => {
+          <div
+            ref={boardRef}
+            className="board-grid"
+            role="grid"
+            aria-label="Featchess board"
+          >
+            {displayedRanks.map((rank, displayedRankIndex) =>
+              displayedFiles.map((file, displayedFileIndex) => {
                 const currentSquare = square(file, rank);
                 const occupant = getPieceAt(game, currentSquare);
                 const move = selectedMoveForSquare(selectedMoves, currentSquare);
                 const isSelected = occupant?.id === selectedPieceId;
+                const isDraggedPiece =
+                  dragState?.active && occupant?.id === dragState.pieceId;
                 const isActiveMonarch =
                   occupant != null &&
                   game.sides[occupant.side].activeMonarchId === occupant.id;
@@ -462,7 +739,7 @@ export function App({
                   .join(" ");
 
                 const bottomEdge =
-                  displayedRankIndex === boardRanks(flipBoard).length - 1;
+                  displayedRankIndex === displayedRanks.length - 1;
                 const leftEdge = displayedFileIndex === 0;
 
                 return (
@@ -470,6 +747,12 @@ export function App({
                     key={`${file}-${rank}`}
                     className={classes}
                     onClick={() => onSquareClick(currentSquare)}
+                    onPointerDown={(event) =>
+                      onSquarePointerDown(event, currentSquare, occupant)
+                    }
+                    onPointerMove={onSquarePointerMove}
+                    onPointerUp={onSquarePointerUp}
+                    onPointerCancel={onSquarePointerCancel}
                     aria-label={`${fileLabel(file)}${rank + 1}${occupant ? ` ${pieceTitle(occupant, isTrappedPrimaryKing)}` : ""}`}
                   >
                     {leftEdge ? <span className="rank-label">{rank + 1}</span> : null}
@@ -490,12 +773,34 @@ export function App({
                         piece={occupant}
                         activeMonarch={isActiveMonarch}
                         primaryTrapped={isTrappedPrimaryKing}
+                        dragging={Boolean(isDraggedPiece)}
                       />
                     ) : null}
                   </button>
                 );
               })
             )}
+            {dragState?.active && draggedPiece?.position ? (
+              <div
+                className="drag-preview"
+                style={{
+                  left: `${dragState.boardX}px`,
+                  top: `${dragState.boardY}px`
+                }}
+              >
+                <PieceGlyph
+                  piece={draggedPiece}
+                  activeMonarch={
+                    game.sides[draggedPiece.side].activeMonarchId === draggedPiece.id
+                  }
+                  primaryTrapped={
+                    game.sides[draggedPiece.side].primaryKingId === draggedPiece.id &&
+                    game.sides[draggedPiece.side].primaryKingStatus === "trapped" &&
+                    game.sides[draggedPiece.side].activeMonarchId !== draggedPiece.id
+                  }
+                />
+              </div>
+            ) : null}
           </div>
         </div>
       </section>

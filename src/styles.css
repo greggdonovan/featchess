@@ -333,6 +333,7 @@ select {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.45),
     0 24px 44px rgba(71, 52, 38, 0.15);
+  touch-action: none;
 }
 
 .board-grid::before {
@@ -360,6 +361,8 @@ select {
   background: none;
   cursor: pointer;
   isolation: isolate;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .board-square.light {
@@ -446,6 +449,10 @@ select {
   filter: drop-shadow(0 10px 14px rgba(23, 21, 19, 0.2));
 }
 
+.piece-token.dragging-source {
+  opacity: 0.22;
+}
+
 .piece-token.monarch {
   filter:
     drop-shadow(0 0 0.36rem rgba(196, 154, 70, 0.6))
@@ -506,6 +513,15 @@ select {
   font-size: 0.62rem;
   font-weight: 700;
   box-shadow: 0 6px 14px rgba(23, 21, 19, 0.2);
+}
+
+.drag-preview {
+  position: absolute;
+  z-index: 7;
+  width: 12.5%;
+  height: 12.5%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 
 .info-panel {
