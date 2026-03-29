@@ -1,5 +1,7 @@
 import { devices, expect, test, type Page } from "@playwright/test";
 
+const { defaultBrowserType: _defaultBrowserType, ...iphone13 } = devices["iPhone 13"];
+
 function squareButton(page: Page, square: string) {
   return page.getByRole("button", {
     name: new RegExp(`^${square}(?:\\s|$)`, "i")
@@ -53,7 +55,10 @@ async function dragWithTouch(page: Page, from: string, to: string) {
   });
 }
 
-test.use({ ...devices["iPhone 13"] });
+test.use({
+  ...iphone13,
+  browserName: "chromium"
+});
 
 test("supports dragging pieces with touch input", async ({ page }) => {
   await page.goto("/");
